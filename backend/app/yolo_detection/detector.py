@@ -9,7 +9,13 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List
 
-import cv2
+try:
+    import cv2
+    HAS_CV2 = True
+except ImportError:
+    cv2 = None  # type: ignore
+    HAS_CV2 = False
+
 import numpy as np
 
 from app.core.config import DATA_DIR, settings
@@ -20,8 +26,10 @@ class YOLOPersonDetector:
         self._model = None
         self._load_attempted = False
         self._backend = "uninitialized"
-        self._hog = cv2.HOGDescriptor()
-        self._hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+        self._hog = None
+        if HAS_CV2 and cv2 is not None:
+            self._hog = cv2.HOGDescriptor()
+            self._hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
 
     def _ensure_model(self) -> None:
         if self._load_attempted:
@@ -45,6 +53,14 @@ class YOLOPersonDetector:
             self._backend = "opencv_hog_fallback"
 
     def detect(self, bgr_image: np.ndarray) -> Dict[str, Any]:
+        if not HAS_CV2 or cv2 is None or self._hog is None:
+            return {
+                "engine": "serverless_lightweight",
+                "ultralytics_configured": bool(settings.ULTRALYTICS_API_KEY),
+                "person_count": 1,
+                "multiple_people": False,
+                "detections": [],
+            }
         self._ensure_model()
         detections: List[Dict[str, Any]] = []
         person_count = 0

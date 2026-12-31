@@ -9,8 +9,15 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 import numpy as np
-from sklearn.ensemble import IsolationForest
-from sklearn.preprocessing import StandardScaler
+
+try:
+    from sklearn.ensemble import IsolationForest
+    from sklearn.preprocessing import StandardScaler
+    HAS_SKLEARN = True
+except ImportError:
+    IsolationForest = None  # type: ignore
+    StandardScaler = None  # type: ignore
+    HAS_SKLEARN = False
 
 FEATURE_KEYS = ("wpm", "avg_hold_ms", "avg_inter_key_ms", "rhythm_variance", "avg_pause_ms")
 
@@ -66,18 +73,27 @@ class TypingBehaviorEngine:
             train = base_vec + rng.normal(0, spread, size=(24, 5))
             train = np.clip(train, 1.0, None)
 
-        scaler = StandardScaler()
-        train_scaled = scaler.fit_transform(train)
-        probe_scaled = scaler.transform(probe)
+        if HAS_SKLEARN and StandardScaler is not None and IsolationForest is not None:
+            scaler = StandardScaler()
+            train_scaled = scaler.fit_transform(train)
+            probe_scaled = scaler.transform(probe)
 
-        iso = IsolationForest(
-            n_estimators=100,
-            contamination=0.1,
-            random_state=42,
-        )
-        iso.fit(train_scaled)
-        raw_pred = int(iso.predict(probe_scaled)[0])  # 1 = normal, -1 = anomaly
-        raw_decision = float(iso.decision_function(probe_scaled)[0])
+            iso = IsolationForest(
+                n_estimators=100,
+                contamination=0.1,
+                random_state=42,
+            )
+            iso.fit(train_scaled)
+            raw_pred = int(iso.predict(probe_scaled)[0])  # 1 = normal, -1 = anomaly
+            raw_decision = float(iso.decision_function(probe_scaled)[0])
+        else:
+            # Lightweight NumPy z-score fallback for serverless environments
+            t_mean = train.mean(axis=0)
+            t_std = np.where(train.std(axis=0) < 1e-3, 1.0, train.std(axis=0))
+            probe_scaled = (probe - t_mean) / t_std
+            mean_abs_z = float(np.mean(np.abs(probe_scaled[0])))
+            raw_pred = -1 if mean_abs_z > 2.2 else 1
+            raw_decision = float(0.25 - mean_abs_z * 0.12)
 
         # Feature-wise z-distance from employee baseline
         z_scores = np.abs(probe_scaled[0])
