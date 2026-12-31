@@ -1,0 +1,41 @@
+# Environment & secrets
+.env
+.env.local
+backend/.env
+frontend/.env
+frontend/.env.local
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local DB & uploaded/temp biometric artifacts
+*.db
+*.sqlite
+*.sqlite3
+backend/data/
+ml_models/*.pt
+ml_models/*.onnx
+
+# Node / Vite
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
