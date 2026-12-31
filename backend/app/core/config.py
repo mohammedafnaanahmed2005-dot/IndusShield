@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 from typing import List
@@ -9,7 +10,9 @@ from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
-DATA_DIR = BASE_DIR / "data"
+IS_VERCEL = bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV"))
+TMP_ROOT = Path(tempfile.gettempdir())
+DATA_DIR = (TMP_ROOT / "industrial_auth_data") if IS_VERCEL else (BASE_DIR / "data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 # Ensure Ultralytics writes config inside a writable local directory
@@ -37,7 +40,11 @@ class Settings(BaseSettings):
 
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8501"
 
-    DATABASE_URL: str = f"sqlite:///{(BASE_DIR / 'industrial_auth.db').as_posix()}"
+    DATABASE_URL: str = (
+        f"sqlite:///{(TMP_ROOT / 'industrial_auth.db').as_posix()}"
+        if IS_VERCEL
+        else f"sqlite:///{(BASE_DIR / 'industrial_auth.db').as_posix()}"
+    )
 
     # Computer Vision / Ultralytics YOLO
     ULTRALYTICS_API_KEY: str = ""

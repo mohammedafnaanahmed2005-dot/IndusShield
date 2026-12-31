@@ -138,19 +138,34 @@ class LocationIntelligenceService:
 
         if result is None:
             key = (demo_preset or "hyderabad").lower()
-            preset = DEMO_LOCATIONS.get(key, DEMO_LOCATIONS["hyderabad"])
-            result = {
-                "ip_address": ip_address or preset["ip_address"],
-                "city": preset["city"],
-                "region": preset["region"],
-                "country": preset["country"],
-                "location_label": preset["label"],
-                "latitude": preset["latitude"],
-                "longitude": preset["longitude"],
-                "provider": "hyderabad_demo",
-                "is_demo": True,
-                "risk_score": preset["base_risk"],
-            }
+            if key in DEMO_LOCATIONS:
+                preset = DEMO_LOCATIONS[key]
+                result = {
+                    "ip_address": ip_address or preset["ip_address"],
+                    "city": preset["city"],
+                    "region": preset["region"],
+                    "country": preset["country"],
+                    "location_label": preset["label"],
+                    "latitude": preset["latitude"],
+                    "longitude": preset["longitude"],
+                    "provider": "hyderabad_demo",
+                    "is_demo": True,
+                    "risk_score": preset["base_risk"],
+                }
+            else:
+                geo = resolve_city(key)
+                result = {
+                    "ip_address": ip_address or "198.51.100.10",
+                    "city": geo["city"],
+                    "region": geo["region"],
+                    "country": geo["country"],
+                    "location_label": f"{geo['city']}, {geo['country']} (DEMO DATA)",
+                    "latitude": geo["latitude"],
+                    "longitude": geo["longitude"],
+                    "provider": "city_demo",
+                    "is_demo": True,
+                    "risk_score": 8.0,
+                }
 
         # Distance & impossible-travel heuristic
         distance_km = 0.0

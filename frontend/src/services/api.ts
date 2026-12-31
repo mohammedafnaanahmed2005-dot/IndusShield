@@ -1,9 +1,19 @@
 import axios from "axios";
 
-export const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const isLocalHost =
+  typeof window !== "undefined" &&
+  (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+
+export const API_BASE =
+  import.meta.env.VITE_API_URL || (isLocalHost ? "http://localhost:8000" : "");
+
 export const WS_BASE =
   import.meta.env.VITE_WS_URL ||
-  API_BASE.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://");
+  (API_BASE
+    ? API_BASE.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://")
+    : typeof window !== "undefined"
+    ? `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}`
+    : "ws://localhost:8000");
 
 export const api = axios.create({
   baseURL: API_BASE,
