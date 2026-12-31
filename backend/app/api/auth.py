@@ -18,7 +18,8 @@ from app.core.security import (
     sha256_hash,
     verify_password,
 )
-from app.database.session import get_db
+from app.database.seed import seed_database
+from app.database.session import Base, engine, get_db
 from app.location.provider import location_service
 from app.models.models import AuthSession, LoginLocation, SecurityEvent, TrustedDevice, User
 from app.schemas.schemas import LoginRequest, RefreshRequest, TokenResponse
@@ -89,12 +90,21 @@ def _set_auth_cookies(response: Response, access_token: str, refresh_token: str,
     )
 
 
+def _ensure_db_ready(db: Session) -> None:
+    """Guarantee tables & initial seed exist even on fresh serverless cold starts."""
+    if db.query(User).count() == 0:
+        Base.metadata.create_all(bind=engine)
+        seed_database(db)
+
+
 @router.post("/admin/login", response_model=TokenResponse)
 def admin_login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    _ensure_db_ready(db)
     client_ip = request.client.host if request.client else "127.0.0.1"
     rate_limiter.check(f"admin_login:{client_ip}", max_requests=15, window_seconds=60)
 
-    user = db.query(User).filter(User.email == payload.email.lower(), User.role == "admin").first()
+    clean_email = payload.email.strip().lower()
+    user = db.query(User).filter(func.lower(User.email) == clean_email, User.role == "admin").first()
     if not user or not verify_password(payload.password, user.password_hash):
         db.add(SecurityEvent(
             event_type="ADMIN_LOGIN_FAILED",
@@ -154,6 +164,7 @@ def admin_login(payload: LoginRequest, request: Request, response: Response, db:
 
 @router.post("/employee/login", response_model=TokenResponse)
 def employee_login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    _ensure_db_ready(db)
     client_ip = request.client.host if request.client else "127.0.0.1"
     rate_limiter.check(f"emp_login:{client_ip}", max_requests=20, window_seconds=60)
 

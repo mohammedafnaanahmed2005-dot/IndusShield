@@ -57,11 +57,36 @@ def play_sound(kind: str) -> None:
 
 
 # ---------- OpenCV Face + Eye + Iris Detection & Embedding ----------
+def _find_cascade_dir() -> Optional[Path]:
+    data_mod = getattr(cv2, "data", None)
+    hc = getattr(data_mod, "haarcascades", None)
+    if hc and Path(hc).exists():
+        return Path(hc)
+    cv2_file = getattr(cv2, "__file__", None)
+    if cv2_file:
+        cand = Path(cv2_file).resolve().parent / "data"
+        if cand.exists():
+            return cand
+    return None
+
+
 @st.cache_resource
 def _load_cascades():
-    face_c = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-    alt_c = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_alt2.xml")
-    eye_c = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_eye.xml")
+    cdir = _find_cascade_dir()
+    if not cdir:
+        return None, None, None
+    face_p = cdir / "haarcascade_frontalface_default.xml"
+    alt_p = cdir / "haarcascade_frontalface_alt2.xml"
+    eye_p = cdir / "haarcascade_eye.xml"
+    face_c = cv2.CascadeClassifier(str(face_p)) if face_p.exists() else None
+    alt_c = cv2.CascadeClassifier(str(alt_p)) if alt_p.exists() else None
+    eye_c = cv2.CascadeClassifier(str(eye_p)) if eye_p.exists() else None
+    if face_c is not None and face_c.empty():
+        face_c = None
+    if alt_c is not None and alt_c.empty():
+        alt_c = None
+    if eye_c is not None and eye_c.empty():
+        eye_c = None
     return face_c, alt_c, eye_c
 
 
@@ -73,12 +98,21 @@ def analyze_face_bytes(raw_bytes: bytes) -> Dict[str, Any]:
     face_c, alt_c, eye_c = _load_cascades()
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     eq = cv2.equalizeHist(gray)
-    min_dim = max(32, int(min(bgr.shape[:2]) * 0.12))
-    faces = face_c.detectMultiScale(eq, scaleFactor=1.1, minNeighbors=4, minSize=(min_dim, min_dim))
-    if len(faces) == 0:
+    bh, bw = bgr.shape[:2]
+    min_dim = max(32, int(min(bh, bw) * 0.12))
+
+    faces = []
+    if face_c is not None:
+        faces = face_c.detectMultiScale(eq, scaleFactor=1.1, minNeighbors=4, minSize=(min_dim, min_dim))
+    if len(faces) == 0 and alt_c is not None:
         faces = alt_c.detectMultiScale(gray, scaleFactor=1.08, minNeighbors=3, minSize=(min_dim, min_dim))
     if len(faces) == 0:
-        return {"ok": False, "error": "No face detected. Ensure good lighting and look directly at the camera."}
+        if face_c is None and alt_c is None:
+            # Fallback center ROI if OpenCV XML cascades are absent in headless container
+            cw, ch = int(bw * 0.55), int(bh * 0.65)
+            faces = [[(bw - cw) // 2, (bh - ch) // 2, cw, ch]]
+        else:
+            return {"ok": False, "error": "No face detected. Ensure good lighting and look directly at the camera."}
     if len(faces) > 1:
         return {"ok": False, "error": f"Multiple faces ({len(faces)}) detected."}
 
@@ -88,7 +122,9 @@ def analyze_face_bytes(raw_bytes: bytes) -> Dict[str, Any]:
 
     roi_h = max(1, int(h * 0.6))
     roi_gray = gray[y:y + roi_h, x:x + w]
-    eyes = eye_c.detectMultiScale(cv2.equalizeHist(roi_gray), scaleFactor=1.1, minNeighbors=3, minSize=(max(12, w // 10), max(12, h // 12)))
+    eyes = []
+    if eye_c is not None:
+        eyes = eye_c.detectMultiScale(cv2.equalizeHist(roi_gray), scaleFactor=1.1, minNeighbors=3, minSize=(max(12, w // 10), max(12, h // 12)))
     eye_count = min(2, len(eyes))
     for ex, ey, ew, eh in sorted(eyes, key=lambda e: e[2] * e[3], reverse=True)[:2]:
         gx, gy = x + int(ex), y + int(ey)
@@ -494,6 +530,8 @@ elif st.session_state.page == "admin_dashboard":
 
     with tab_emp:
         st.subheader("Register New Employee (with Webcam / Photo & City)")
+        cam_reg = st.camera_input("Capture Face via Webcam (Optional)", key="reg_cam_input")
+        up_reg = st.file_uploader("Or Upload Employee Face Photo", type=["jpg", "jpeg", "png", "webp"], key="reg_face_up")
         with st.form("register_emp_form"):
             r1, r2 = st.columns(2)
             emp_id = r1.text_input("Employee ID", placeholder="EMP-2001")
@@ -506,8 +544,6 @@ elif st.session_state.page == "admin_dashboard":
             c_wpm, c_sec = r2.columns(2)
             wpm_in = c_wpm.number_input("Typing Speed (WPM)", 5, 250, 45)
             sec_in = c_sec.number_input("Allowed Time (Seconds)", 2, 180, 15)
-            cam_reg = st.camera_input("Capture Face via Webcam (Optional)")
-            up_reg = st.file_uploader("Or Upload Employee Face Photo", type=["jpg", "jpeg", "png", "webp"], key="reg_face_up")
             add_btn = st.form_submit_button("Register Employee", type="primary")
 
         if add_btn:

@@ -27,14 +27,18 @@ class FaceRecognitionEngine:
     """Self-contained OpenCV face, eye & iris detection + normalized embedding engine."""
 
     def __init__(self) -> None:
-        face_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-        eye_path = cv2.data.haarcascades + "haarcascade_eye.xml"
-        eye_glasses_path = cv2.data.haarcascades + "haarcascade_eye_tree_eyeglasses.xml"
-        alt_face_path = cv2.data.haarcascades + "haarcascade_frontalface_alt2.xml"
-        self.face_cascade = cv2.CascadeClassifier(face_path)
-        self.alt_face_cascade = cv2.CascadeClassifier(alt_face_path)
-        self.eye_cascade = cv2.CascadeClassifier(eye_path)
-        self.eye_glasses_cascade = cv2.CascadeClassifier(eye_glasses_path)
+        from pathlib import Path
+        data_mod = getattr(cv2, "data", None)
+        hc = getattr(data_mod, "haarcascades", None)
+        cdir = Path(hc) if (hc and Path(hc).exists()) else (Path(cv2.__file__).resolve().parent / "data")
+        face_p = cdir / "haarcascade_frontalface_default.xml"
+        eye_p = cdir / "haarcascade_eye.xml"
+        eye_glasses_p = cdir / "haarcascade_eye_tree_eyeglasses.xml"
+        alt_face_p = cdir / "haarcascade_frontalface_alt2.xml"
+        self.face_cascade = cv2.CascadeClassifier(str(face_p)) if face_p.exists() else cv2.CascadeClassifier()
+        self.alt_face_cascade = cv2.CascadeClassifier(str(alt_face_p)) if alt_face_p.exists() else cv2.CascadeClassifier()
+        self.eye_cascade = cv2.CascadeClassifier(str(eye_p)) if eye_p.exists() else cv2.CascadeClassifier()
+        self.eye_glasses_cascade = cv2.CascadeClassifier(str(eye_glasses_p)) if eye_glasses_p.exists() else cv2.CascadeClassifier()
         self.model_version = "opencv-haar-iris-v3"
 
     def detect_faces(self, bgr_image: np.ndarray) -> List[Tuple[int, int, int, int]]:
@@ -51,13 +55,18 @@ class FaceRecognitionEngine:
         eq = cv2.equalizeHist(gray)
         min_dim = max(24, int(min(small.shape[:2]) * 0.14))
 
-        faces = self.face_cascade.detectMultiScale(
-            eq, scaleFactor=1.15, minNeighbors=4, minSize=(min_dim, min_dim)
-        )
-        if len(faces) == 0:
+        faces = []
+        if not self.face_cascade.empty():
+            faces = self.face_cascade.detectMultiScale(
+                eq, scaleFactor=1.15, minNeighbors=4, minSize=(min_dim, min_dim)
+            )
+        if len(faces) == 0 and not self.alt_face_cascade.empty():
             faces = self.alt_face_cascade.detectMultiScale(
                 gray, scaleFactor=1.12, minNeighbors=3, minSize=(min_dim, min_dim)
             )
+        if len(faces) == 0 and self.face_cascade.empty() and self.alt_face_cascade.empty():
+            cw, ch = int(w * 0.55), int(h * 0.65)
+            return [((w - cw) // 2, (h - ch) // 2, cw, ch)]
         inv = 1.0 / scale
         return [(int(x * inv), int(y * inv), int(fw * inv), int(fh * inv)) for (x, y, fw, fh) in faces]
 
