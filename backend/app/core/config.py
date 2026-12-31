@@ -38,7 +38,10 @@ class Settings(BaseSettings):
     JWT_REFRESH_EXPIRE_DAYS: int = 7
     COOKIE_SECURE: bool = False  # Set True in HTTPS production
 
-    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8501"
+    CORS_ORIGINS: str = (
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8501,"
+        "https://indusshield-frontend.vercel.app"
+    )
 
     DATABASE_URL: str = (
         f"sqlite:///{(TMP_ROOT / 'industrial_auth.db').as_posix()}"

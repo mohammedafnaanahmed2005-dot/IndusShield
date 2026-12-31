@@ -315,7 +315,12 @@ export const EmployeeLogin: React.FC = () => {
           ? "HITEC City"
           : "Hyderabad HQ";
 
-      if (typeof msg === "string" && msg.startsWith("INVALID_PASSWORD:")) {
+      if (status === 405) {
+        playSecurityAlarm("WARNING");
+        setError(
+          "HTTP 405 Method Not Allowed: Requests are hitting static frontend hosting instead of FastAPI. Set VITE_API_URL in Vercel or deploy from repository root '.'."
+        );
+      } else if (typeof msg === "string" && msg.startsWith("INVALID_PASSWORD:")) {
         playSecurityAlarm("WARNING");
         setError("Incorrect password for this registered account. Please try again.");
       } else if (typeof msg === "string" && msg.startsWith("UNREGISTERED_USER:")) {

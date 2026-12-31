@@ -11,7 +11,7 @@ import {
   Upload,
   Wrench,
 } from "lucide-react";
-import { api } from "../services/api";
+import { API_BASE, api } from "../services/api";
 import { playValidChime } from "../utils/alertSound";
 
 type Tab = "tasks" | "mail" | "files" | "sheet" | "inventory" | "maintenance" | "documents";
@@ -93,7 +93,7 @@ export const EmployeePortal: React.FC = () => {
       formData.append("title", attachTitle || attachFile.name);
       formData.append("doc_type", "Attachment");
       const token = localStorage.getItem("access_token");
-      const res = await fetch(`${api.defaults.baseURL}/api/employee/attachments`, {
+      const res = await fetch(`${API_BASE}/api/employee/attachments`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: formData,

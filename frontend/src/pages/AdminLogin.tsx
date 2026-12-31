@@ -31,6 +31,10 @@ export const AdminLogin: React.FC = () => {
       const axErr = err as { response?: { status?: number; data?: { detail?: string } }; message?: string };
       if (!axErr.response) {
         setError("Unable to reach authentication server. Verify VITE_API_URL and backend CORS settings.");
+      } else if (axErr.response.status === 405) {
+        setError(
+          "HTTP 405 Method Not Allowed: Requests are hitting static frontend hosting instead of FastAPI. Set VITE_API_URL in Vercel or deploy from repository root '.'."
+        );
       } else {
         setError(axErr.response?.data?.detail || `Administrator login failed (HTTP ${axErr.response.status}).`);
       }
