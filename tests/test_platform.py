@@ -333,9 +333,11 @@ def test_admin_registered_employee_shows_in_login_and_typing_seconds(client):
 
 def test_streamlit_helpers_and_cascade_fallback(monkeypatch):
     """Test Streamlit admin auth, face byte handling, and missing-cascade fallback."""
-    sys.path.insert(0, str(ROOT / "streamlit_app"))
-    import importlib
-    st_app = importlib.import_module("app")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("streamlit_app_mod", str(ROOT / "streamlit_app" / "app.py"))
+    assert spec and spec.loader
+    st_app = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(st_app)
 
     # 1. Valid & invalid admin credentials
     assert st_app._verify_admin_credentials("admin@industrial-mfg.local", "Admin@12345") is True
