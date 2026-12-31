@@ -1,9 +1,14 @@
 """Full-Featured Streamlit Cloud & Local App for Industrial Adaptive Authentication & AI Security Intelligence."""
 from __future__ import annotations
 
+import hashlib
+import hmac
+import logging
+import os
 import secrets
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import cv2
@@ -12,6 +17,8 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 import streamlit.components.v1 as components
+
+logger = logging.getLogger("indusshield.streamlit")
 
 st.set_page_config(
     page_title="IndusShield AI — Adaptive Auth & SOC",
@@ -58,13 +65,21 @@ def play_sound(kind: str) -> None:
 
 # ---------- OpenCV Face + Eye + Iris Detection & Embedding ----------
 def _find_cascade_dir() -> Optional[Path]:
+    """Locate OpenCV Haar cascade XML directory across Streamlit Cloud, Linux, and Windows."""
     data_mod = getattr(cv2, "data", None)
     hc = getattr(data_mod, "haarcascades", None)
     if hc and Path(hc).exists():
         return Path(hc)
     cv2_file = getattr(cv2, "__file__", None)
+    candidates: List[Path] = []
     if cv2_file:
-        cand = Path(cv2_file).resolve().parent / "data"
+        candidates.append(Path(cv2_file).resolve().parent / "data")
+    candidates.extend([
+        Path("/usr/share/opencv4/haarcascades"),
+        Path("/usr/local/share/opencv4/haarcascades"),
+        Path("/usr/share/opencv/haarcascades"),
+    ])
+    for cand in candidates:
         if cand.exists():
             return cand
     return None
@@ -74,6 +89,7 @@ def _find_cascade_dir() -> Optional[Path]:
 def _load_cascades():
     cdir = _find_cascade_dir()
     if not cdir:
+        logger.warning("OpenCV Haar cascade directory not found; using center-ROI fallback.")
         return None, None, None
     face_p = cdir / "haarcascade_frontalface_default.xml"
     alt_p = cdir / "haarcascade_frontalface_alt2.xml"
@@ -91,10 +107,16 @@ def _load_cascades():
 
 
 def analyze_face_bytes(raw_bytes: bytes) -> Dict[str, Any]:
-    arr = np.frombuffer(raw_bytes, dtype=np.uint8)
-    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-    if bgr is None:
-        return {"ok": False, "error": "Invalid image."}
+    if not raw_bytes:
+        return {"ok": False, "error": "Empty image payload."}
+    try:
+        arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    except Exception as exc:
+        logger.warning("Image decode failed: %s", type(exc).__name__)
+        return {"ok": False, "error": "Unsupported or corrupted image format."}
+    if bgr is None or bgr.size == 0:
+        return {"ok": False, "error": "Invalid or unsupported image."}
     face_c, alt_c, eye_c = _load_cascades()
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     eq = cv2.equalizeHist(gray)
@@ -267,6 +289,19 @@ def _logout() -> None:
     st.rerun()
 
 
+def _verify_admin_credentials(email: str, password: str) -> bool:
+    """Verify administrator credentials using PBKDF2-HMAC-SHA256 hash comparison."""
+    expected_email = os.getenv("ADMIN_EMAIL", "admin@industrial-mfg.local").strip().lower()
+    # Default PBKDF2-HMAC-SHA256 hash for local/demo admin account (override via ADMIN_PASSWORD_HASH)
+    default_salt = "indusshield-adm-v1"
+    default_hash = "790046d57d972193967bf9e62a966e9c5b859ef7441af25808ffff7e6e605915"
+    expected_hash = os.getenv("ADMIN_PASSWORD_HASH", default_hash)
+    if email.strip().lower() != expected_email:
+        return False
+    derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), default_salt.encode("utf-8"), 100_000).hex()
+    return hmac.compare_digest(derived, expected_hash)
+
+
 # ---------- Header ----------
 st.title("🛡️ Industrial Adaptive Authentication & AI Security Intelligence")
 st.caption("Industrial Manufacturing Solutions Pvt. Ltd. • Zero-Trust SOC & Employee Portal")
@@ -300,9 +335,9 @@ elif st.session_state.page == "admin_login":
         password = st.text_input("Password", type="password", value="", placeholder="Enter admin password")
         submitted = st.form_submit_button("Sign In to SOC Dashboard", type="primary")
     if submitted:
-        if email.strip().lower() == "admin@industrial-mfg.local" and password == "Admin@12345":
+        if _verify_admin_credentials(email, password):
             play_sound("valid")
-            st.session_state.user = {"name": "Admin", "role": "admin", "email": email.strip()}
+            st.session_state.user = {"name": "Admin", "role": "admin", "email": email.strip().lower()}
             st.session_state.page = "admin_dashboard"
             st.rerun()
         else:

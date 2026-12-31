@@ -329,3 +329,29 @@ def test_admin_registered_employee_shows_in_login_and_typing_seconds(client):
     deleted = client.delete(f"/api/admin/employees/{create.json()['id']}", headers=admin_headers)
     assert deleted.status_code == 200
     assert deleted.json()["deleted_user_id"] == create.json()["id"]
+
+
+def test_streamlit_helpers_and_cascade_fallback(monkeypatch):
+    """Test Streamlit admin auth, face byte handling, and missing-cascade fallback."""
+    sys.path.insert(0, str(ROOT / "streamlit_app"))
+    import importlib
+    st_app = importlib.import_module("app")
+
+    # 1. Valid & invalid admin credentials
+    assert st_app._verify_admin_credentials("admin@industrial-mfg.local", "Admin@12345") is True
+    assert st_app._verify_admin_credentials("admin@industrial-mfg.local", "WrongPass") is False
+    assert st_app._verify_admin_credentials("other@example.com", "Admin@12345") is False
+
+    # 2. Invalid / empty image handling
+    assert st_app.analyze_face_bytes(b"")["ok"] is False
+    assert st_app.analyze_face_bytes(b"not-an-image")["ok"] is False
+
+    # 3. Missing cascade XML fallback does not crash
+    import cv2
+    import numpy as np
+    blank = np.zeros((240, 320, 3), dtype=np.uint8)
+    _, buf = cv2.imencode(".jpg", blank)
+    monkeypatch.setattr(st_app, "_load_cascades", lambda: (None, None, None))
+    res = st_app.analyze_face_bytes(buf.tobytes())
+    assert res["ok"] is True
+    assert len(res["embedding"]) == 128
