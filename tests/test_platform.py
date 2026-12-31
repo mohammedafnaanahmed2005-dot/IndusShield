@@ -370,8 +370,8 @@ def test_streamlit_helpers_and_cascade_fallback(monkeypatch):
     rate_limits = {}
     ok, ch, msg = st_app.create_otp_challenge(employees[0], "employee", rate_limits, now_ts=1000.0)
     assert ok is True and ch is not None
-    raw_code = ch["_test_only_code"]
-    assert raw_code and raw_code not in msg  # Never expose OTP in message
+    raw_code = ch["visible_otp"]
+    assert raw_code and len(raw_code) == 6 and raw_code not in msg
 
     # Wrong OTP decrements attempts, 3rd wrong attempt invalidates
     v1, _ = st_app.verify_otp_challenge(ch, "000000", now_ts=1010.0)
@@ -385,15 +385,15 @@ def test_streamlit_helpers_and_cascade_fallback(monkeypatch):
     # Valid OTP succeeds and invalidates afterwards
     ok2, ch2, _ = st_app.create_otp_challenge(employees[0], "employee", rate_limits, now_ts=1100.0)
     assert ok2 is True
-    v_ok, _ = st_app.verify_otp_challenge(ch2, ch2["_test_only_code"], now_ts=1120.0)
+    v_ok, _ = st_app.verify_otp_challenge(ch2, ch2["visible_otp"], now_ts=1120.0)
     assert v_ok is True and ch2["used"] is True
-    v_reuse, _ = st_app.verify_otp_challenge(ch2, ch2["_test_only_code"], now_ts=1125.0)
+    v_reuse, _ = st_app.verify_otp_challenge(ch2, ch2["visible_otp"], now_ts=1125.0)
     assert v_reuse is False
 
     # 6. Expired OTP rejected
     ok3, ch3, _ = st_app.create_otp_challenge(employees[0], "employee", rate_limits, now_ts=1200.0, ttl_seconds=300)
     assert ok3 is True
-    v_exp, exp_msg = st_app.verify_otp_challenge(ch3, ch3["_test_only_code"], now_ts=1501.0)
+    v_exp, exp_msg = st_app.verify_otp_challenge(ch3, ch3["visible_otp"], now_ts=1501.0)
     assert v_exp is False and "expired" in exp_msg.lower()
 
     # 7. Resend cooldown (60s) and rate limit (5 per 5 min)

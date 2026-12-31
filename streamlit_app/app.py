@@ -261,7 +261,7 @@ def create_otp_challenge(
     now_ts: Optional[float] = None,
     ttl_seconds: int = OTP_EXPIRE_SECONDS,
 ) -> Tuple[bool, Optional[Dict[str, Any]], str]:
-    """Generate a hashed 6-digit OTP with rate limiting. Never exposes OTP in logs/messages."""
+    """Generate a hashed 6-digit OTP for a verified registered user (shown on-screen, not emailed)."""
     now = now_ts if now_ts is not None else time.time()
     uid = user_record.get("id") or user_record.get("email")
     bucket = [t for t in rate_buckets.get(uid, []) if (now - t) < OTP_RATE_LIMIT_WINDOW_SECONDS]
@@ -274,7 +274,6 @@ def create_otp_challenge(
     code = "".join(str(secrets.randbelow(10)) for _ in range(6))
     salt = secrets.token_hex(16)
     otp_hash = _hash_otp(code, salt)
-    smtp_sent = _send_otp_via_smtp(user_record["email"], user_record["name"], code, max(1, ttl_seconds // 60))
 
     challenge = {
         "otp_id": secrets.token_hex(8),
@@ -290,11 +289,9 @@ def create_otp_challenge(
         "attempts": 0,
         "max_attempts": OTP_MAX_ATTEMPTS,
         "used": False,
-        "smtp_sent": smtp_sent,
-        # Returned only in function object for unit tests; never printed to UI/logs
-        "_test_only_code": code if os.getenv("PYTEST_CURRENT_TEST") else None,
+        "visible_otp": code,
     }
-    return True, challenge, f"A 6-digit OTP has been sent to {user_record['email']}."
+    return True, challenge, f"OTP generated for {user_record['email']}."
 
 
 def verify_otp_challenge(
@@ -577,7 +574,9 @@ elif st.session_state.page == "employee_login":
     ):
         ch = st.session_state.otp_challenge
         remaining_secs = max(0, int(ch["expires_at"] - time.time()))
-        st.info(f"Identity & credentials verified for **{ch['email']}**. Enter the 6-digit OTP sent to your registered email ({remaining_secs}s remaining, max {OTP_MAX_ATTEMPTS} attempts).")
+        st.info(f"Identity & credentials verified for **{ch['email']}**. Enter the 6-digit OTP below ({remaining_secs}s remaining, max {OTP_MAX_ATTEMPTS} attempts).")
+        if ch.get("visible_otp"):
+            st.success(f"Your 6-digit OTP: **`{ch['visible_otp']}`**")
 
         with st.form("otp_verify_form"):
             entered_otp = st.text_input("Enter 6-digit OTP")
@@ -671,9 +670,9 @@ elif st.session_state.page == "employee_login":
                             "Time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                             "Identifier": identifier.strip().lower(),
                             "Type": "UNIDENTIFIED_USER_ACCESS_DENIED",
-                            "Status": "DENIED",
+                            "Status": "BLOCKED",
                         })
-                        st.error("Your identity could not be verified. Please register with IndusShield or contact your administrator.")
+                        st.error("🚫 Access Blocked — Your identity could not be verified. Please register with IndusShield or contact your administrator.")
                     elif emp["status"] != "active":
                         play_sound("alert")
                         st.error("Your account is inactive. Please contact your administrator.")
@@ -696,9 +695,9 @@ elif st.session_state.page == "employee_login":
                                 "Time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                                 "Identifier": emp["email"],
                                 "Type": "FACE_MISMATCH_DENIED",
-                                "Status": "DENIED",
+                                "Status": "BLOCKED",
                             })
-                            st.error("Your identity could not be verified. Please register with IndusShield or contact your administrator.")
+                            st.error("🚫 Access Blocked — Your identity could not be verified. Please register with IndusShield or contact your administrator.")
                         else:
                             # Stage 1 verified for registered user -> issue OTP & show OTP screen
                             sent_ok, ch, otp_msg = create_otp_challenge(
