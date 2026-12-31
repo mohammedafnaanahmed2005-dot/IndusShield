@@ -1,14 +1,14 @@
 import axios from "axios";
 
+const rawEnvUrl = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
 const isLocalHost =
   typeof window !== "undefined" &&
   (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
 
-export const API_BASE =
-  import.meta.env.VITE_API_URL || (isLocalHost ? "http://localhost:8000" : "");
+export const API_BASE = rawEnvUrl || (isLocalHost ? "http://localhost:8000" : "");
 
 export const WS_BASE =
-  import.meta.env.VITE_WS_URL ||
+  (import.meta.env.VITE_WS_URL || "").trim().replace(/\/+$/, "") ||
   (API_BASE
     ? API_BASE.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://")
     : typeof window !== "undefined"

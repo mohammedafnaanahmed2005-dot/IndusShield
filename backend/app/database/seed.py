@@ -31,23 +31,27 @@ SEEDED_USERS = [
 
 
 def seed_database(db: Session) -> None:
-    now = datetime.now(timezone.utc)
+    """Idempotent seeder: only initializes admin & sample data if not already seeded."""
     admin = db.query(User).filter(User.email == "admin@industrial-mfg.local").first()
-    if not admin:
-        admin = User(
-            employee_id="ADM-0001",
-            full_name="Admin",
-            email="admin@industrial-mfg.local",
-            password_hash=hash_password("Admin@12345"),
-            role="admin",
-            department="IT Security",
-            designation="Chief Security Officer",
-            status="active",
-            biometric_consent=False,
-            is_demo=False,
-        )
-        db.add(admin)
-        db.flush()
+    if admin is not None:
+        # Already seeded — do not overwrite or append duplicate audit logs on cold starts
+        return
+
+    now = datetime.now(timezone.utc)
+    admin = User(
+        employee_id="ADM-0001",
+        full_name="Admin",
+        email="admin@industrial-mfg.local",
+        password_hash=hash_password("Admin@12345"),
+        role="admin",
+        department="IT Security",
+        designation="Chief Security Officer",
+        status="active",
+        biometric_consent=False,
+        is_demo=False,
+    )
+    db.add(admin)
+    db.flush()
 
     emp_hash = hash_password("Employee@12345")
     rng = random.Random(2026)

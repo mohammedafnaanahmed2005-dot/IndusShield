@@ -357,3 +357,54 @@ def test_streamlit_helpers_and_cascade_fallback(monkeypatch):
     res = st_app.analyze_face_bytes(buf.tobytes())
     assert res["ok"] is True
     assert len(res["embedding"]) == 128
+
+    # 4. Registered employee lookup vs unregistered user (must NOT send OTP)
+    employees = [
+        {"id": "EMP-US-01", "name": "Emily Carter", "email": "emily.carter@industrial-mfg.local", "password": "Employee@12345", "status": "active"},
+    ]
+    assert st_app._find_registered_employee("emily.carter@industrial-mfg.local", employees) is not None
+    assert st_app._find_registered_employee("EMP-US-01", employees) is not None
+    assert st_app._find_registered_employee("unknown@example.com", employees) is None
+
+    # 5. OTP generation, hashing, valid verification, and single-use invalidation
+    rate_limits = {}
+    ok, ch, msg = st_app.create_otp_challenge(employees[0], "employee", rate_limits, now_ts=1000.0)
+    assert ok is True and ch is not None
+    raw_code = ch["_test_only_code"]
+    assert raw_code and raw_code not in msg  # Never expose OTP in message
+
+    # Wrong OTP decrements attempts, 3rd wrong attempt invalidates
+    v1, _ = st_app.verify_otp_challenge(ch, "000000", now_ts=1010.0)
+    assert v1 is False and ch["attempts"] == 1
+    v2, _ = st_app.verify_otp_challenge(ch, "111111", now_ts=1020.0)
+    assert v2 is False and ch["attempts"] == 2
+    v3, lock_msg = st_app.verify_otp_challenge(ch, "222222", now_ts=1030.0)
+    assert v3 is False and ch["used"] is True
+    assert "Maximum" in lock_msg
+
+    # Valid OTP succeeds and invalidates afterwards
+    ok2, ch2, _ = st_app.create_otp_challenge(employees[0], "employee", rate_limits, now_ts=1100.0)
+    assert ok2 is True
+    v_ok, _ = st_app.verify_otp_challenge(ch2, ch2["_test_only_code"], now_ts=1120.0)
+    assert v_ok is True and ch2["used"] is True
+    v_reuse, _ = st_app.verify_otp_challenge(ch2, ch2["_test_only_code"], now_ts=1125.0)
+    assert v_reuse is False
+
+    # 6. Expired OTP rejected
+    ok3, ch3, _ = st_app.create_otp_challenge(employees[0], "employee", rate_limits, now_ts=1200.0, ttl_seconds=300)
+    assert ok3 is True
+    v_exp, exp_msg = st_app.verify_otp_challenge(ch3, ch3["_test_only_code"], now_ts=1501.0)
+    assert v_exp is False and "expired" in exp_msg.lower()
+
+    # 7. Resend cooldown (60s) and rate limit (5 per 5 min)
+    can_early, wait_s = st_app.can_resend_otp(ch3, now_ts=1220.0)
+    assert can_early is False and wait_s == 40
+    can_later, _ = st_app.can_resend_otp(ch3, now_ts=1261.0)
+    assert can_later is True
+
+    rl = {}
+    for i in range(5):
+        s_ok, _, _ = st_app.create_otp_challenge(employees[0], "employee", rl, now_ts=2000.0 + i)
+        assert s_ok is True
+    s_blocked, _, rl_msg = st_app.create_otp_challenge(employees[0], "employee", rl, now_ts=2010.0)
+    assert s_blocked is False and "Too many" in rl_msg

@@ -1,4 +1,4 @@
-"""Full-Featured Streamlit Cloud & Local App for Industrial Adaptive Authentication & AI Security Intelligence."""
+"""Streamlit Cloud & Local App for Industrial Adaptive Authentication & AI Security Intelligence."""
 from __future__ import annotations
 
 import hashlib
@@ -6,10 +6,12 @@ import hmac
 import logging
 import os
 import secrets
+import smtplib
 import time
 from datetime import datetime, timedelta
+from email.message import EmailMessage
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -26,7 +28,26 @@ st.set_page_config(
     layout="wide",
 )
 
-# ---------- Audio Alerts (Green Chime & Loud Red Alarm) ----------
+OTP_EXPIRE_SECONDS = int(os.getenv("OTP_EXPIRE_SECONDS", "300"))  # 5 minutes default
+OTP_MAX_ATTEMPTS = 3
+OTP_RESEND_COOLDOWN_SECONDS = 60
+OTP_RATE_LIMIT_MAX = 5
+OTP_RATE_LIMIT_WINDOW_SECONDS = 300
+
+
+def _get_secret(key: str, default: str = "") -> str:
+    val = os.getenv(key)
+    if val is not None:
+        return val
+    try:
+        if key in st.secrets:
+            return str(st.secrets[key])
+    except Exception:
+        pass
+    return default
+
+
+# ---------- Audio Alerts (Green Chime & Red Alarm) ----------
 def play_sound(kind: str) -> None:
     if kind == "valid":
         js = """
@@ -130,7 +151,6 @@ def analyze_face_bytes(raw_bytes: bytes) -> Dict[str, Any]:
         faces = alt_c.detectMultiScale(gray, scaleFactor=1.08, minNeighbors=3, minSize=(min_dim, min_dim))
     if len(faces) == 0:
         if face_c is None and alt_c is None:
-            # Fallback center ROI if OpenCV XML cascades are absent in headless container
             cw, ch = int(bw * 0.55), int(bh * 0.65)
             faces = [[(bw - cw) // 2, (bh - ch) // 2, cw, ch]]
         else:
@@ -153,7 +173,6 @@ def analyze_face_bytes(raw_bytes: bytes) -> Dict[str, Any]:
         cv2.rectangle(annotated, (gx, gy), (gx + int(ew), gy + int(eh)), (248, 189, 56), 2)
         cv2.circle(annotated, (gx + int(ew) // 2, gy + int(eh) // 2), max(4, min(int(ew), int(eh)) // 4), (34, 197, 94), 2)
 
-    # Zero-mean 128-dim embedding
     crop = bgr[y:y + h, x:x + w]
     resized = cv2.resize(crop, (64, 64), interpolation=cv2.INTER_AREA)
     c_gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)).astype(np.float32) / 255.0
@@ -193,6 +212,130 @@ def cosine_sim(a: List[float], b: List[float]) -> float:
     return float(np.clip(np.dot(va, vb) / denom, 0.0, 1.0)) if denom > 1e-12 else 0.0
 
 
+# ---------- Cryptographic OTP Security Engine ----------
+def _otp_secret() -> str:
+    return _get_secret("SECRET_KEY", "indusshield-local-otp-secret-key")
+
+
+def _hash_otp(code: str, salt: str) -> str:
+    key = f"{_otp_secret()}:{salt}".encode("utf-8")
+    return hmac.new(key, code.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _send_otp_via_smtp(to_email: str, full_name: str, code: str, expire_minutes: int) -> bool:
+    host = _get_secret("SMTP_HOST")
+    user = _get_secret("SMTP_USER")
+    password = _get_secret("SMTP_PASSWORD")
+    port = int(_get_secret("SMTP_PORT", "587") or 587)
+    sender = _get_secret("SMTP_FROM", "security@industrial-mfg.local")
+    if not host or not user:
+        # Never log the OTP code
+        logger.info("SMTP not configured; OTP challenge created for recipient=%s", to_email)
+        return False
+    try:
+        msg = EmailMessage()
+        msg["From"] = sender
+        msg["To"] = to_email
+        msg["Subject"] = "IndusShield Security — One-Time Verification Code"
+        msg.set_content(
+            f"Hello {full_name},\n\n"
+            f"Your IndusShield verification code is: {code}\n"
+            f"This code expires in {expire_minutes} minutes.\n"
+            f"If you did not initiate this login, contact IT Security immediately.\n"
+        )
+        with smtplib.SMTP(host, port, timeout=6) as server:
+            server.starttls()
+            if password:
+                server.login(user, password)
+            server.send_message(msg)
+        return True
+    except Exception as exc:
+        logger.warning("SMTP OTP delivery failed: %s", type(exc).__name__)
+        return False
+
+
+def create_otp_challenge(
+    user_record: Dict[str, Any],
+    role: str,
+    rate_buckets: Dict[str, List[float]],
+    now_ts: Optional[float] = None,
+    ttl_seconds: int = OTP_EXPIRE_SECONDS,
+) -> Tuple[bool, Optional[Dict[str, Any]], str]:
+    """Generate a hashed 6-digit OTP with rate limiting. Never exposes OTP in logs/messages."""
+    now = now_ts if now_ts is not None else time.time()
+    uid = user_record.get("id") or user_record.get("email")
+    bucket = [t for t in rate_buckets.get(uid, []) if (now - t) < OTP_RATE_LIMIT_WINDOW_SECONDS]
+    if len(bucket) >= OTP_RATE_LIMIT_MAX:
+        rate_buckets[uid] = bucket
+        return False, None, "Too many OTP requests. Please wait before requesting another code."
+    bucket.append(now)
+    rate_buckets[uid] = bucket
+
+    code = "".join(str(secrets.randbelow(10)) for _ in range(6))
+    salt = secrets.token_hex(16)
+    otp_hash = _hash_otp(code, salt)
+    smtp_sent = _send_otp_via_smtp(user_record["email"], user_record["name"], code, max(1, ttl_seconds // 60))
+
+    challenge = {
+        "otp_id": secrets.token_hex(8),
+        "user_id": uid,
+        "email": user_record["email"],
+        "role": role,
+        "employee": user_record,
+        "otp_hash": otp_hash,
+        "salt": salt,
+        "created_at": now,
+        "last_sent_at": now,
+        "expires_at": now + ttl_seconds,
+        "attempts": 0,
+        "max_attempts": OTP_MAX_ATTEMPTS,
+        "used": False,
+        "smtp_sent": smtp_sent,
+        # Returned only in function object for unit tests; never printed to UI/logs
+        "_test_only_code": code if os.getenv("PYTEST_CURRENT_TEST") else None,
+    }
+    return True, challenge, f"A 6-digit OTP has been sent to {user_record['email']}."
+
+
+def verify_otp_challenge(
+    challenge: Optional[Dict[str, Any]],
+    submitted_code: str,
+    now_ts: Optional[float] = None,
+) -> Tuple[bool, str]:
+    """Verify OTP hash, expiration, attempts, and invalidate on success."""
+    if not challenge or challenge.get("used"):
+        return False, "No active OTP challenge found. Please sign in again."
+    now = now_ts if now_ts is not None else time.time()
+    if now > challenge["expires_at"]:
+        challenge["used"] = True
+        return False, "OTP has expired. Please request a new code."
+    if challenge["attempts"] >= challenge.get("max_attempts", OTP_MAX_ATTEMPTS):
+        challenge["used"] = True
+        return False, "Maximum OTP verification attempts exceeded. Access denied."
+
+    challenge["attempts"] += 1
+    candidate_hash = _hash_otp(submitted_code.strip(), challenge["salt"])
+    if hmac.compare_digest(candidate_hash, challenge["otp_hash"]):
+        challenge["used"] = True
+        return True, "OTP verified successfully."
+
+    remaining = challenge["max_attempts"] - challenge["attempts"]
+    if remaining <= 0:
+        challenge["used"] = True
+        return False, "Maximum OTP verification attempts exceeded. Access denied."
+    return False, f"Invalid OTP code. {remaining} attempt(s) remaining."
+
+
+def can_resend_otp(challenge: Optional[Dict[str, Any]], now_ts: Optional[float] = None) -> Tuple[bool, int]:
+    if not challenge:
+        return True, 0
+    now = now_ts if now_ts is not None else time.time()
+    elapsed = now - challenge.get("last_sent_at", 0)
+    if elapsed < OTP_RESEND_COOLDOWN_SECONDS:
+        return False, int(OTP_RESEND_COOLDOWN_SECONDS - elapsed)
+    return True, 0
+
+
 CITY_COORDS = {
     "hyderabad": ("Hyderabad", "India", 17.3850, 78.4867),
     "hitec city": ("HITEC City, Hyderabad", "India", 17.4435, 78.3772),
@@ -214,65 +357,94 @@ def resolve_city(city: str):
     return (city or "Hyderabad", "India", 17.3850, 78.4867)
 
 
+def _verify_admin_credentials(email: str, password: str) -> bool:
+    """Verify administrator credentials using PBKDF2-HMAC-SHA256 hash comparison."""
+    expected_email = _get_secret("ADMIN_EMAIL", "admin@industrial-mfg.local").strip().lower()
+    default_salt = "indusshield-adm-v1"
+    default_hash = "790046d57d972193967bf9e62a966e9c5b859ef7441af25808ffff7e6e605915"
+    expected_hash = _get_secret("ADMIN_PASSWORD_HASH", default_hash)
+    if email.strip().lower() != expected_email:
+        return False
+    derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), default_salt.encode("utf-8"), 100_000).hex()
+    return hmac.compare_digest(derived, expected_hash)
+
+
+def _find_registered_employee(identifier: str, employees: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    ident = identifier.strip().lower()
+    if not ident:
+        return None
+    return next(
+        (u for u in employees if u["email"].lower() == ident or u["id"].lower() == ident),
+        None,
+    )
+
+
 # ---------- Session State Initialization ----------
-if "page" not in st.session_state:
-    st.session_state.page = "portal"
-if "user" not in st.session_state:
-    st.session_state.user = None
-if "employees" not in st.session_state:
-    st.session_state.employees = [
-        {"id": "EMP-US-01", "name": "Emily Carter", "email": "emily.carter@industrial-mfg.local", "password": "Employee@12345", "dept": "Production", "designation": "Plant Manager", "city": "New York", "country": "USA", "lat": 40.7128, "lon": -74.0060, "wpm": 52, "secs": 15, "status": "active", "embedding": None},
-        {"id": "EMP-US-02", "name": "Michael Rivera", "email": "michael.rivera@industrial-mfg.local", "password": "Employee@12345", "dept": "IT Security", "designation": "Cloud Security Lead", "city": "San Francisco", "country": "USA", "lat": 37.7749, "lon": -122.4194, "wpm": 64, "secs": 12, "status": "active", "embedding": None},
-        {"id": "EMP-US-03", "name": "Hannah Brooks", "email": "hannah.brooks@industrial-mfg.local", "password": "Employee@12345", "dept": "Quality Control", "designation": "QA Engineer", "city": "Austin", "country": "USA", "lat": 30.2672, "lon": -97.7431, "wpm": 48, "secs": 16, "status": "active", "embedding": None},
-        {"id": "EMP-US-04", "name": "David Kim", "email": "david.kim@industrial-mfg.local", "password": "Employee@12345", "dept": "Maintenance", "designation": "Robotics Specialist", "city": "Chicago", "country": "USA", "lat": 41.8781, "lon": -87.6298, "wpm": 50, "secs": 15, "status": "active", "embedding": None},
-        {"id": "EMP-IN-01", "name": "Arjun Reddy", "email": "arjun.reddy@industrial-mfg.local", "password": "Employee@12345", "dept": "Production", "designation": "Operations Lead", "city": "Hyderabad", "country": "India", "lat": 17.3850, "lon": 78.4867, "wpm": 45, "secs": 15, "status": "active", "embedding": None},
-        {"id": "EMP-IN-02", "name": "Priya Sharma", "email": "priya.sharma@industrial-mfg.local", "password": "Employee@12345", "dept": "Inventory", "designation": "Supply Chain Lead", "city": "HITEC City, Hyderabad", "country": "India", "lat": 17.4435, "lon": 78.3772, "wpm": 55, "secs": 14, "status": "active", "embedding": None},
-    ]
-if "sessions" not in st.session_state:
-    now = datetime.now()
-    st.session_state.sessions = [
-        {
-            "User": u["name"],
-            "Email": u["email"],
-            "Date": (now - timedelta(hours=3 + i)).strftime("%Y-%m-%d"),
-            "Day": (now - timedelta(hours=3 + i)).strftime("%A"),
-            "Location": f"{u['city']}, {u['country']}",
-            "Login Time": (now - timedelta(hours=3 + i)).strftime("%H:%M:%S"),
-            "Logout Time": (now - timedelta(hours=1 + i)).strftime("%H:%M:%S") if i > 0 else "Still Active",
-            "Status": "closed" if i > 0 else "active",
-        }
-        for i, u in enumerate(st.session_state.employees)
-    ]
-if "incidents" not in st.session_state:
-    st.session_state.incidents = []
-if "active_session_idx" not in st.session_state:
-    st.session_state.active_session_idx = None
-if "otp_challenge" not in st.session_state:
-    st.session_state.otp_challenge = None
-if "blocked_info" not in st.session_state:
-    st.session_state.blocked_info = None
-if "tasks" not in st.session_state:
-    st.session_state.tasks = [
-        {"Task": "Daily Mail Checking & Escalations", "Category": "Mail Checking", "Status": "pending"},
-        {"Task": "Send Shift Report Files to Supervisor", "Category": "Sending Files", "Status": "pending"},
-        {"Task": "Update Production Sheet Metrics", "Category": "Typing in Sheet", "Status": "pending"},
-        {"Task": "Attach Inspection PDF / Excel / Word / PPT", "Category": "Document Upload", "Status": "pending"},
-    ]
-if "attachments" not in st.session_state:
-    st.session_state.attachments = []
-if "sent_mails" not in st.session_state:
-    st.session_state.sent_mails = []
-if "maintenance" not in st.session_state:
-    st.session_state.maintenance = [
-        {"Machine": "CNC-04", "Issue": "Spindle vibration check", "Severity": "medium", "Status": "open"}
-    ]
-if "sheet_df" not in st.session_state:
-    st.session_state.sheet_df = pd.DataFrame({
-        "Machine ID": ["CNC-01", "PRS-02", "CON-07"],
-        "Output Units": [140, 95, 210],
-        "Defects": [1, 0, 2],
-        "Operator Notes": ["Normal run", "Pressure OK", "Calibrated"],
-    })
+def _init_session_state() -> None:
+    defaults: Dict[str, Any] = {
+        "page": "portal",
+        "user": None,
+        "user_identified": False,
+        "auth_stage": "anonymous",  # anonymous | credentials_verified | otp_pending | authenticated
+        "otp_sent": False,
+        "otp_verified": False,
+        "user_id": None,
+        "user_role": None,
+        "authenticated": False,
+        "otp_challenge": None,
+        "otp_rate_limits": {},
+        "active_session_idx": None,
+        "incidents": [],
+        "tasks": [
+            {"Task": "Daily Mail Checking & Escalations", "Category": "Mail Checking", "Status": "pending"},
+            {"Task": "Send Shift Report Files to Supervisor", "Category": "Sending Files", "Status": "pending"},
+            {"Task": "Update Production Sheet Metrics", "Category": "Typing in Sheet", "Status": "pending"},
+            {"Task": "Attach Inspection PDF / Excel / Word / PPT", "Category": "Document Upload", "Status": "pending"},
+        ],
+        "attachments": [],
+        "sent_mails": [],
+        "maintenance": [
+            {"Machine": "CNC-04", "Issue": "Spindle vibration check", "Severity": "medium", "Status": "open"}
+        ],
+    }
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
+
+    if "employees" not in st.session_state:
+        st.session_state.employees = [
+            {"id": "EMP-US-01", "name": "Emily Carter", "email": "emily.carter@industrial-mfg.local", "password": "Employee@12345", "dept": "Production", "designation": "Plant Manager", "city": "New York", "country": "USA", "lat": 40.7128, "lon": -74.0060, "wpm": 52, "secs": 15, "status": "active", "embedding": None},
+            {"id": "EMP-US-02", "name": "Michael Rivera", "email": "michael.rivera@industrial-mfg.local", "password": "Employee@12345", "dept": "IT Security", "designation": "Cloud Security Lead", "city": "San Francisco", "country": "USA", "lat": 37.7749, "lon": -122.4194, "wpm": 64, "secs": 12, "status": "active", "embedding": None},
+            {"id": "EMP-US-03", "name": "Hannah Brooks", "email": "hannah.brooks@industrial-mfg.local", "password": "Employee@12345", "dept": "Quality Control", "designation": "QA Engineer", "city": "Austin", "country": "USA", "lat": 30.2672, "lon": -97.7431, "wpm": 48, "secs": 16, "status": "active", "embedding": None},
+            {"id": "EMP-US-04", "name": "David Kim", "email": "david.kim@industrial-mfg.local", "password": "Employee@12345", "dept": "Maintenance", "designation": "Robotics Specialist", "city": "Chicago", "country": "USA", "lat": 41.8781, "lon": -87.6298, "wpm": 50, "secs": 15, "status": "active", "embedding": None},
+            {"id": "EMP-IN-01", "name": "Arjun Reddy", "email": "arjun.reddy@industrial-mfg.local", "password": "Employee@12345", "dept": "Production", "designation": "Operations Lead", "city": "Hyderabad", "country": "India", "lat": 17.3850, "lon": 78.4867, "wpm": 45, "secs": 15, "status": "active", "embedding": None},
+            {"id": "EMP-IN-02", "name": "Priya Sharma", "email": "priya.sharma@industrial-mfg.local", "password": "Employee@12345", "dept": "Inventory", "designation": "Supply Chain Lead", "city": "HITEC City, Hyderabad", "country": "India", "lat": 17.4435, "lon": 78.3772, "wpm": 55, "secs": 14, "status": "active", "embedding": None},
+        ]
+    if "sessions" not in st.session_state:
+        now = datetime.now()
+        st.session_state.sessions = [
+            {
+                "User": u["name"],
+                "Email": u["email"],
+                "Date": (now - timedelta(hours=3 + i)).strftime("%Y-%m-%d"),
+                "Day": (now - timedelta(hours=3 + i)).strftime("%A"),
+                "Location": f"{u['city']}, {u['country']}",
+                "Login Time": (now - timedelta(hours=3 + i)).strftime("%H:%M:%S"),
+                "Logout Time": (now - timedelta(hours=1 + i)).strftime("%H:%M:%S") if i > 0 else "Still Active",
+                "Status": "closed" if i > 0 else "active",
+            }
+            for i, u in enumerate(st.session_state.employees)
+        ]
+    if "sheet_df" not in st.session_state:
+        st.session_state.sheet_df = pd.DataFrame({
+            "Machine ID": ["CNC-01", "PRS-02", "CON-07"],
+            "Output Units": [140, 95, 210],
+            "Defects": [1, 0, 2],
+            "Operator Notes": ["Normal run", "Pressure OK", "Calibrated"],
+        })
+
+
+_init_session_state()
 
 
 def _logout() -> None:
@@ -282,24 +454,17 @@ def _logout() -> None:
             st.session_state.sessions[idx]["Logout Time"] = datetime.now().strftime("%H:%M:%S")
             st.session_state.sessions[idx]["Status"] = "closed"
     st.session_state.user = None
-    st.session_state.active_session_idx = None
+    st.session_state.user_identified = False
+    st.session_state.auth_stage = "anonymous"
+    st.session_state.otp_sent = False
+    st.session_state.otp_verified = False
+    st.session_state.user_id = None
+    st.session_state.user_role = None
+    st.session_state.authenticated = False
     st.session_state.otp_challenge = None
-    st.session_state.blocked_info = None
+    st.session_state.active_session_idx = None
     st.session_state.page = "portal"
     st.rerun()
-
-
-def _verify_admin_credentials(email: str, password: str) -> bool:
-    """Verify administrator credentials using PBKDF2-HMAC-SHA256 hash comparison."""
-    expected_email = os.getenv("ADMIN_EMAIL", "admin@industrial-mfg.local").strip().lower()
-    # Default PBKDF2-HMAC-SHA256 hash for local/demo admin account (override via ADMIN_PASSWORD_HASH)
-    default_salt = "indusshield-adm-v1"
-    default_hash = "790046d57d972193967bf9e62a966e9c5b859ef7441af25808ffff7e6e605915"
-    expected_hash = os.getenv("ADMIN_PASSWORD_HASH", default_hash)
-    if email.strip().lower() != expected_email:
-        return False
-    derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), default_salt.encode("utf-8"), 100_000).hex()
-    return hmac.compare_digest(derived, expected_hash)
 
 
 # ---------- Header ----------
@@ -311,90 +476,124 @@ if st.session_state.page == "portal":
     col1, col2 = st.columns(2)
     with col1:
         st.subheader("👤 Employee Adaptive Login")
-        st.write("Face & iris verification, typing speed limit check, 30-second Email OTP, Mail, PDF/Excel/Word/PPT attachments & Sheet editor.")
+        st.write("Registered user verification, face & iris detection, Email OTP verification, Mail, PDF/Excel/Word/PPT attachments & Sheet editor.")
         if st.button("Open Employee Login", type="primary", use_container_width=True):
             st.session_state.otp_challenge = None
-            st.session_state.blocked_info = None
+            st.session_state.auth_stage = "anonymous"
             st.session_state.page = "employee_login"
             st.rerun()
     with col2:
         st.subheader("🔒 Administrator SOC Login")
         st.write("Register/delete employees with face & city, view Daily/Weekly/Monthly/Yearly charts, Login/Logout sheet, 3D analytics & USA/Hyderabad maps.")
         if st.button("Open Admin Login", use_container_width=True):
+            st.session_state.otp_challenge = None
+            st.session_state.auth_stage = "anonymous"
             st.session_state.page = "admin_login"
             st.rerun()
 
 # ---------- ADMIN LOGIN ----------
 elif st.session_state.page == "admin_login":
     if st.button("← Back to Portal Selection"):
+        st.session_state.otp_challenge = None
+        st.session_state.auth_stage = "anonymous"
         st.session_state.page = "portal"
         st.rerun()
     st.subheader("🔒 Administrator Sign In")
-    with st.form("admin_login_form"):
-        email = st.text_input("Admin Email", value="", placeholder="admin@industrial-mfg.local")
-        password = st.text_input("Password", type="password", value="", placeholder="Enter admin password")
-        submitted = st.form_submit_button("Sign In to SOC Dashboard", type="primary")
-    if submitted:
-        if _verify_admin_credentials(email, password):
-            play_sound("valid")
-            st.session_state.user = {"name": "Admin", "role": "admin", "email": email.strip().lower()}
-            st.session_state.page = "admin_dashboard"
-            st.rerun()
-        else:
-            play_sound("alert")
-            st.error("Invalid administrator credentials.")
+
+    admin_otp_required = _get_secret("ADMIN_OTP_REQUIRED", "false").lower() == "true"
+
+    if st.session_state.auth_stage == "otp_pending" and st.session_state.otp_challenge and st.session_state.user_role == "admin":
+        ch = st.session_state.otp_challenge
+        st.info(f"Administrator OTP sent to **{ch['email']}** (expires in {OTP_EXPIRE_SECONDS // 60} minutes, max {OTP_MAX_ATTEMPTS} attempts).")
+        with st.form("admin_otp_form"):
+            code_in = st.text_input("Enter 6-digit Administrator OTP")
+            verify_btn = st.form_submit_button("Verify Administrator OTP", type="primary")
+        if verify_btn:
+            ok, msg = verify_otp_challenge(ch, code_in)
+            if ok:
+                play_sound("valid")
+                st.session_state.otp_verified = True
+                st.session_state.auth_stage = "authenticated"
+                st.session_state.authenticated = True
+                st.session_state.otp_challenge = None
+                st.session_state.page = "admin_dashboard"
+                st.rerun()
+            else:
+                play_sound("alert")
+                st.error(msg)
+    else:
+        with st.form("admin_login_form"):
+            email = st.text_input("Admin Email", value="", placeholder="admin@industrial-mfg.local")
+            password = st.text_input("Password", type="password", value="", placeholder="Enter admin password")
+            submitted = st.form_submit_button("Sign In to SOC Dashboard", type="primary")
+        if submitted:
+            if _verify_admin_credentials(email, password):
+                admin_rec = {"id": "ADM-0001", "name": "Admin", "email": email.strip().lower(), "role": "admin"}
+                st.session_state.user = admin_rec
+                st.session_state.user_identified = True
+                st.session_state.user_id = "ADM-0001"
+                st.session_state.user_role = "admin"
+                if admin_otp_required:
+                    sent_ok, ch, msg = create_otp_challenge(admin_rec, "admin", st.session_state.otp_rate_limits)
+                    if not sent_ok:
+                        st.error(msg)
+                    else:
+                        st.session_state.otp_challenge = ch
+                        st.session_state.otp_sent = True
+                        st.session_state.otp_verified = False
+                        st.session_state.auth_stage = "otp_pending"
+                        st.rerun()
+                else:
+                    play_sound("valid")
+                    st.session_state.otp_verified = True
+                    st.session_state.auth_stage = "authenticated"
+                    st.session_state.authenticated = True
+                    st.session_state.page = "admin_dashboard"
+                    st.rerun()
+            else:
+                play_sound("alert")
+                logger.warning("Failed administrator login attempt for email=%s", email.strip().lower())
+                st.error("Invalid administrator credentials.")
 
 # ---------- EMPLOYEE LOGIN ----------
 elif st.session_state.page == "employee_login":
     if st.button("← Back to Portal Selection"):
         st.session_state.otp_challenge = None
-        st.session_state.blocked_info = None
+        st.session_state.auth_stage = "anonymous"
+        st.session_state.otp_sent = False
+        st.session_state.otp_verified = False
         st.session_state.page = "portal"
         st.rerun()
 
     st.subheader("👤 Employee Adaptive Sign In")
 
-    if st.session_state.blocked_info:
-        b = st.session_state.blocked_info
-        st.error(f"### 🚫 {b['title']}\n**Email:** `{b['email']}` • **Address:** `{b['address']}`\n\n{b['detail']}")
-        if b.get("image"):
-            st.image(b["image"], caption=f"Captured Face — {b['email']}", width=260)
-        if st.button("Return to Login", type="primary"):
-            st.session_state.blocked_info = None
-            st.session_state.otp_challenge = None
-            st.rerun()
-
-    elif st.session_state.otp_challenge:
+    # Stage 2: OTP Verification Screen (ONLY for identified, registered users)
+    if (
+        st.session_state.auth_stage == "otp_pending"
+        and st.session_state.user_identified
+        and st.session_state.otp_sent
+        and st.session_state.otp_challenge is not None
+        and st.session_state.user_role == "employee"
+    ):
         ch = st.session_state.otp_challenge
-        elapsed = time.time() - ch["created_at"]
-        remaining = max(0, int(30 - elapsed))
-        if remaining <= 0:
-            play_sound("alert")
-            st.session_state.blocked_info = {
-                "title": "OTP Expired — Access Blocked",
-                "email": ch["email"],
-                "address": ch["address"],
-                "detail": "30-second OTP limit expired.",
-                "image": ch.get("image"),
-            }
-            st.session_state.otp_challenge = None
-            st.rerun()
-
-        st.warning(f"⏱️ **{remaining}s remaining** — {ch['message']}")
-        if ch.get("unidentified") and ch.get("image"):
-            st.image(ch["image"], caption=f"Unidentified User: {ch['email']} ({ch['address']})", width=220)
-        if ch.get("sandbox_otp") and not ch.get("unidentified"):
-            st.info(f"Local Sandbox OTP Code: **`{ch['sandbox_otp']}`**")
+        remaining_secs = max(0, int(ch["expires_at"] - time.time()))
+        st.info(f"Identity & credentials verified for **{ch['email']}**. Enter the 6-digit OTP sent to your registered email ({remaining_secs}s remaining, max {OTP_MAX_ATTEMPTS} attempts).")
 
         with st.form("otp_verify_form"):
             entered_otp = st.text_input("Enter 6-digit OTP")
-            verify_btn = st.form_submit_button("Verify OTP", type="primary")
+            verify_btn = st.form_submit_button("Verify OTP & Sign In", type="primary")
+
         if verify_btn:
-            if not ch.get("unidentified") and entered_otp.strip() == ch["code"] and (time.time() - ch["created_at"]) <= 30:
+            ok, msg = verify_otp_challenge(ch, entered_otp)
+            if ok:
                 play_sound("valid")
                 emp = ch["employee"]
                 now_dt = datetime.now()
                 st.session_state.user = {**emp, "role": "employee"}
+                st.session_state.otp_verified = True
+                st.session_state.auth_stage = "authenticated"
+                st.session_state.authenticated = True
+                st.session_state.otp_challenge = None
                 st.session_state.sessions.insert(0, {
                     "User": emp["name"],
                     "Email": emp["email"],
@@ -406,27 +605,33 @@ elif st.session_state.page == "employee_login":
                     "Status": "active",
                 })
                 st.session_state.active_session_idx = 0
-                st.session_state.otp_challenge = None
                 st.session_state.page = "employee_portal"
                 st.rerun()
             else:
                 play_sound("alert")
                 st.session_state.incidents.insert(0, {
                     "Time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "Email": ch["email"],
-                    "Location": ch["address"],
-                    "Type": "UNIDENTIFIED_OR_OTP_FAILED",
-                    "Status": "BLOCKED",
+                    "Identifier": ch["email"],
+                    "Type": "OTP_VERIFICATION_FAILED",
+                    "Status": "DENIED",
                 })
-                st.session_state.blocked_info = {
-                    "title": "Unidentified User – Access Blocked" if ch.get("unidentified") else "OTP Verification Failed – Access Blocked",
-                    "email": ch["email"],
-                    "address": ch["address"],
-                    "detail": "Invalid OTP or unidentified identity.",
-                    "image": ch.get("image"),
-                }
-                st.session_state.otp_challenge = None
+                st.error(msg)
+
+        allowed_resend, wait_secs = can_resend_otp(ch)
+        if st.button(
+            "Resend OTP" if allowed_resend else f"Resend OTP ({wait_secs}s cooldown)",
+            disabled=not allowed_resend,
+        ):
+            sent_ok, new_ch, resend_msg = create_otp_challenge(
+                ch["employee"], "employee", st.session_state.otp_rate_limits
+            )
+            if sent_ok:
+                st.session_state.otp_challenge = new_ch
+                st.success(resend_msg)
                 st.rerun()
+            else:
+                st.error(resend_msg)
+
     else:
         left, right = st.columns(2)
         with left:
@@ -442,94 +647,82 @@ elif st.session_state.page == "employee_login":
                     st.warning(face_analysis["error"])
 
         with right:
-            st.markdown("#### 🔑 Email & Password")
+            st.markdown("#### 🔑 Registered Email / Employee ID & Password")
             with st.form("emp_login_form"):
-                email = st.text_input("Work Email", value="", placeholder="Enter your registered email")
+                identifier = st.text_input("Email or Employee ID", value="", placeholder="Enter registered email or EMP ID")
                 password = st.text_input("Password", type="password", value="", placeholder="Enter your password")
-                loc_choice = st.selectbox("Login Location (DEMO DATA)", ["Registered City (Auto Match)", "Hyderabad, India", "New York, USA", "London, UK"])
-                submit = st.form_submit_button("Sign In Securely", type="primary", use_container_width=True)
+                submit = st.form_submit_button("Verify & Request OTP", type="primary", use_container_width=True)
 
             if submit:
-                if not email.strip() or not password:
-                    st.error("Enter email and password.")
-                elif not face_analysis or not face_analysis["ok"]:
-                    play_sound("alert")
-                    st.error("Capture or upload a clear single-face image on the left first.")
+                if not identifier.strip() or not password:
+                    st.error("Please enter your registered email/username and password.")
                 else:
-                    clean_email = email.strip().lower()
-                    emp = next((u for u in st.session_state.employees if u["email"].lower() == clean_email), None)
-                    addr = loc_choice if loc_choice != "Registered City (Auto Match)" else (f"{emp['city']}, {emp['country']}" if emp else "Hyderabad HQ")
-
+                    emp = _find_registered_employee(identifier, st.session_state.employees)
                     if emp is None:
-                        # Unregistered email -> 30s OTP without passcode + show face image
+                        # Unidentified / unregistered user: DO NOT send OTP, DO NOT show OTP screen
                         play_sound("alert")
-                        st.session_state.sessions.insert(0, {
-                            "User": "Unregistered",
-                            "Email": clean_email,
-                            "Date": datetime.now().strftime("%Y-%m-%d"),
-                            "Day": datetime.now().strftime("%A"),
-                            "Location": addr,
-                            "Login Time": datetime.now().strftime("%H:%M:%S"),
-                            "Logout Time": "Denied",
-                            "Status": "rejected",
+                        st.session_state.user_identified = False
+                        st.session_state.auth_stage = "anonymous"
+                        st.session_state.otp_sent = False
+                        st.session_state.otp_verified = False
+                        st.session_state.otp_challenge = None
+                        logger.warning("Unidentified login attempt for identifier=%s", identifier.strip().lower())
+                        st.session_state.incidents.insert(0, {
+                            "Time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            "Identifier": identifier.strip().lower(),
+                            "Type": "UNIDENTIFIED_USER_ACCESS_DENIED",
+                            "Status": "DENIED",
                         })
-                        st.session_state.otp_challenge = {
-                            "unidentified": True,
-                            "email": clean_email,
-                            "address": addr,
-                            "image": face_analysis["annotated_bytes"],
-                            "created_at": time.time(),
-                            "message": f"Unregistered email ({clean_email}). Enter OTP within 30 seconds or access will be blocked.",
-                        }
-                        st.rerun()
+                        st.error("Your identity could not be verified. Please register with IndusShield or contact your administrator.")
                     elif emp["status"] != "active":
                         play_sound("alert")
-                        st.session_state.blocked_info = {
-                            "title": "Account Inactive – Access Blocked",
-                            "email": clean_email,
-                            "address": addr,
-                            "detail": "Account was deactivated by Admin.",
-                            "image": face_analysis["annotated_bytes"],
-                        }
-                        st.rerun()
+                        st.error("Your account is inactive. Please contact your administrator.")
                     elif emp["password"] != password:
                         play_sound("alert")
-                        st.error("Incorrect password for this registered account. Please try again.")
+                        logger.warning("Invalid password attempt for employee_id=%s", emp["id"])
+                        st.error("Incorrect password. Please try again.")
+                    elif not face_analysis or not face_analysis["ok"]:
+                        play_sound("alert")
+                        st.error("Please capture or upload a clear single-face image on the left before continuing.")
                     else:
-                        # Check face against enrolled embedding if enrolled
+                        # Verify face against enrolled embedding when enrolled
                         face_ok = True
                         if emp.get("embedding") is not None:
-                            sim = cosine_sim(face_analysis["embedding"], emp["embedding"])
-                            face_ok = sim >= 0.35
+                            face_ok = cosine_sim(face_analysis["embedding"], emp["embedding"]) >= 0.35
                         if not face_ok:
                             play_sound("alert")
-                            st.session_state.otp_challenge = {
-                                "unidentified": True,
-                                "email": clean_email,
-                                "address": addr,
-                                "image": face_analysis["annotated_bytes"],
-                                "created_at": time.time(),
-                                "message": f"Unidentified facial detected for {clean_email}. Enter OTP within 30 seconds or access will be blocked.",
-                            }
-                            st.rerun()
+                            logger.warning("Face mismatch for employee_id=%s", emp["id"])
+                            st.session_state.incidents.insert(0, {
+                                "Time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                "Identifier": emp["email"],
+                                "Type": "FACE_MISMATCH_DENIED",
+                                "Status": "DENIED",
+                            })
+                            st.error("Your identity could not be verified. Please register with IndusShield or contact your administrator.")
                         else:
-                            # Face matches! Proceed to 30-second Email OTP
-                            play_sound("valid")
-                            code = "".join(str(secrets.randbelow(10)) for _ in range(6))
-                            st.session_state.otp_challenge = {
-                                "unidentified": False,
-                                "employee": emp,
-                                "email": clean_email,
-                                "address": addr,
-                                "code": code,
-                                "sandbox_otp": code,
-                                "created_at": time.time(),
-                                "message": f"Face verified! Enter the 6-digit OTP issued to {clean_email} within 30 seconds.",
-                            }
-                            st.rerun()
+                            # Stage 1 verified for registered user -> issue OTP & show OTP screen
+                            sent_ok, ch, otp_msg = create_otp_challenge(
+                                emp, "employee", st.session_state.otp_rate_limits
+                            )
+                            if not sent_ok:
+                                st.error(otp_msg)
+                            else:
+                                play_sound("valid")
+                                st.session_state.user_identified = True
+                                st.session_state.user_id = emp["id"]
+                                st.session_state.user_role = "employee"
+                                st.session_state.auth_stage = "otp_pending"
+                                st.session_state.otp_sent = True
+                                st.session_state.otp_verified = False
+                                st.session_state.otp_challenge = ch
+                                st.rerun()
 
-# ---------- ADMIN DASHBOARD ----------
+# ---------- ADMIN DASHBOARD (Protected) ----------
 elif st.session_state.page == "admin_dashboard":
+    if not (st.session_state.authenticated and st.session_state.auth_stage == "authenticated" and st.session_state.user_role == "admin"):
+        st.session_state.page = "admin_login"
+        st.rerun()
+
     top_l, top_r = st.columns([4, 1])
     top_l.success("Signed in as **Admin** (SOC Administrator)")
     if top_r.button("Sign Out", use_container_width=True):
@@ -656,8 +849,18 @@ elif st.session_state.page == "admin_dashboard":
         else:
             st.info("No blocked incidents recorded this session.")
 
-# ---------- EMPLOYEE PORTAL ----------
+# ---------- EMPLOYEE PORTAL (Protected — requires OTP verification) ----------
 elif st.session_state.page == "employee_portal":
+    if not (
+        st.session_state.authenticated
+        and st.session_state.auth_stage == "authenticated"
+        and st.session_state.otp_verified
+        and st.session_state.user_role == "employee"
+        and st.session_state.user is not None
+    ):
+        st.session_state.page = "employee_login"
+        st.rerun()
+
     u = st.session_state.user
     top_l, top_r = st.columns([4, 1])
     top_l.success(f"Welcome **{u['name']}** ({u['city']}, {u['country']}) — Face & OTP Verified ✅")

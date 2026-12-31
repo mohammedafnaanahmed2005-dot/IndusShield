@@ -17,12 +17,23 @@ export const AdminLogin: React.FC = () => {
     setError(null);
     setBusy(true);
     try {
-      const { data } = await api.post("/api/auth/admin/login", { email, password });
+      const { data } = await api.post("/api/auth/admin/login", {
+        email: email.trim(),
+        password,
+      });
+      if (!data?.access_token || !data?.user) {
+        setError("Backend API did not return a valid login response. Verify VITE_API_URL points to the FastAPI server.");
+        return;
+      }
       setAuth(data.access_token, data.refresh_token, data.session_id, data.user);
       navigate("/admin");
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setError(msg || "Administrator login failed.");
+      const axErr = err as { response?: { status?: number; data?: { detail?: string } }; message?: string };
+      if (!axErr.response) {
+        setError("Unable to reach authentication server. Verify VITE_API_URL and backend CORS settings.");
+      } else {
+        setError(axErr.response?.data?.detail || `Administrator login failed (HTTP ${axErr.response.status}).`);
+      }
     } finally {
       setBusy(false);
     }
