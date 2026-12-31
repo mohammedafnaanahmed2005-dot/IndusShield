@@ -8,7 +8,7 @@ An enterprise-grade web application for **Industrial Manufacturing Solutions Pvt
 - **Adaptive Risk Engine**: Configurable weights (Face 35%, Typing 25%, Device 15%, Location 15%, Session 10%) with **hard security rule overrides** (confirmed face mismatch cannot be overridden by Email OTP).
 - **Location Intelligence**: FortiGuard provider abstraction + Hyderabad demo mode (exact coordinates for Hyderabad HQ `17.3850, 78.4867`, HITEC City `17.4435, 78.3772`, RGIA `17.2403, 78.4294`), Haversine distance & impossible-travel heuristic, React Leaflet with Mapbox/OpenStreetMap switcher.
 - **SOC Dashboard & 3D Analytics**: 8 KPI cards, Recharts 2D charts, interactive **Plotly.js 3D scatter visualizations**, real-time WebSocket alerts with audio option, and CSV + PDF (ReportLab) incident report exports.
-- **Deployment Ready**: **Vercel** (root `vercel.json` serves the Vite frontend and FastAPI API), **Streamlit Cloud** (`streamlit_app/app.py`), and **Docker Compose** (`docker-compose.yml` with PostgreSQL).
+- **Deployment Ready**: **Vercel Services** (root `vercel.json` routes between the Vite frontend and FastAPI API), **Streamlit Cloud** (`streamlit_app/app.py`), and **Docker Compose** (`docker-compose.yml` with PostgreSQL).
 
 ## Demo Credentials
 
@@ -48,8 +48,8 @@ pytest tests/test_platform.py -v
 
 ## Deployment
 
-- **Vercel (Frontend + FastAPI)**: Import the repository and set Vercel's **Root Directory** to `.` (the repository root). The root `vercel.json` builds `frontend/` and routes `/api/*`, `/docs`, and `/openapi.json` to `api/index.py`; other paths serve the SPA. Leave `VITE_API_URL` unset for same-origin API requests, or set it to the public URL of a separately deployed FastAPI service. Set `VITE_WS_URL` only when using a backend that supports WebSockets, and set `VITE_MAPBOX_TOKEN` if needed.
-- **Vercel (Frontend only)**: If deploying `frontend/` as a separate Vercel project, set `VITE_API_URL` to the public FastAPI base URL before building. The frontend project's SPA rewrites cannot provide the FastAPI backend.
+- **Vercel (Frontend + FastAPI)**: Import the repository and set Vercel's **Root Directory** to `.` (the repository root). The root `vercel.json` defines a `frontend` Vite service and a `backend` FastAPI service. It routes `/api/*`, `/docs`, `/openapi.json`, and `/ws/*` to FastAPI; all other paths go to the frontend. Leave `VITE_API_URL` and `VITE_WS_URL` unset for same-origin service routing. Set `VITE_MAPBOX_TOKEN` if needed. The browser calls the public API routes directly, so no service binding is needed.
+- **Vercel (Frontend only)**: If deploying `frontend/` as a separate Vercel project, set `VITE_API_URL` to the public FastAPI base URL before building and ensure backend CORS allows the frontend origin.
 - **Streamlit Cloud**: Deploy `streamlit_app/app.py` with `streamlit_app/requirements.txt`. Optionally set `BACKEND_API_URL` secret to link to your hosted FastAPI backend.
 - **Docker Compose**: Run `docker compose up --build` (uses PostgreSQL 16).
 

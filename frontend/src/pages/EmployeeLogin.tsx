@@ -318,7 +318,7 @@ export const EmployeeLogin: React.FC = () => {
       if (status === 405) {
         playSecurityAlarm("WARNING");
         setError(
-          "HTTP 405 Method Not Allowed: Requests are hitting static frontend hosting instead of FastAPI. Set VITE_API_URL in Vercel or deploy from repository root '.'."
+          "HTTP 405 Method Not Allowed: Vercel routed this request to the frontend. Confirm this deployment uses the repository root with the frontend and backend services, and remove any incorrect VITE_API_URL override."
         );
       } else if (typeof msg === "string" && msg.startsWith("INVALID_PASSWORD:")) {
         playSecurityAlarm("WARNING");
